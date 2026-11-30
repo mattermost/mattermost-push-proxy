@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	firebase "firebase.google.com/go/v4"
@@ -29,6 +30,7 @@ const (
 	thirdPartyAuthError = "THIRD_PARTY_AUTH_ERROR"
 	invalidArgument     = "INVALID_ARGUMENT"
 	quotaExceeded       = "QUOTA_EXCEEDED"
+	deviceQuotaExceeded = "DEVICE_QUOTA_EXCEEDED"
 	unregistered        = "UNREGISTERED"
 	unavailable         = "UNAVAILABLE"
 	tokenSourceError    = "TOKEN_SOURCE_ERROR"
@@ -256,22 +258,7 @@ func (me *AndroidNotificationServer) SendNotification(_ int, msg *model.PushNoti
 			mlog.String("error_code", errorCode),
 		)
 
-		var reason string
-		switch {
-		case messaging.IsInternal(err):
-			reason = internalError
-		case messaging.IsInvalidArgument(err):
-			reason = invalidArgument
-		case messaging.IsQuotaExceeded(err):
-			reason = quotaExceeded
-		case messaging.IsThirdPartyAuthError(err):
-			reason = thirdPartyAuthError
-		case messaging.IsUnavailable(err):
-			reason = unavailable
-		default:
-			reason = "unknown transport error"
-
-		}
+		reason := androidFailureReason(err)
 		if me.metrics != nil {
 			me.metrics.incrementFailure(model.PushNotifyAndroid, pushType, model.PushTransportStandard, reason)
 		}
@@ -355,7 +342,7 @@ func isRetryable(err error) bool {
 	// We retry the errors based on https://firebase.google.com/docs/cloud-messaging/http-server-ref
 	//
 	// messaging.IsQuotaExceeded is deliberately not retried. FCM returns it
-	// (RESOURCE_EXHAUSTED) when a per-device or per-topic send limit is hit,
+	// (RESOURCE_EXHAUSTED) when a per-device or project-wide rate limit is hit,
 	// which does not clear within our 1s/2s backoff, so retrying only sends
 	// MAX_RETRIES calls to FCM for every notification to an already throttled
 	// target and holds the request open for the backoff duration.
@@ -364,6 +351,44 @@ func isRetryable(err error) bool {
 	// messaging.IsUnavailable is retried by the default retry config in
 	// firebase.google.com/go/v4@v4.14.0/internal/http_client.go
 	// messaging.IsUnavailable(err)
+}
+
+// androidFailureReason maps an FCM send error to the metric reason label.
+func androidFailureReason(err error) string {
+	switch {
+	case messaging.IsInternal(err):
+		return internalError
+	case messaging.IsInvalidArgument(err):
+		return invalidArgument
+	case isDeviceQuotaExceeded(err):
+		return deviceQuotaExceeded
+	case messaging.IsQuotaExceeded(err):
+		return quotaExceeded
+	case messaging.IsThirdPartyAuthError(err):
+		return thirdPartyAuthError
+	case messaging.IsUnavailable(err):
+		return unavailable
+	default:
+		return "unknown transport error"
+	}
+}
+
+// isDeviceQuotaExceeded reports whether err is FCM's per-device message rate
+// limit. It is a limit on one device, caused by whoever sends to it, so it is
+// not an outage of push-proxy or FCM and is counted under its own reason.
+//
+// The Firebase SDK only exposes the QUOTA_EXCEEDED code and drops the extended
+// quota type, so the variant is identified by the message text FCM returns
+// ("Device quota exceeded."). The match is deliberately exact: any other
+// quota error, including a reworded device message, a project-wide message
+// rate or a topic limit, keeps the QUOTA_EXCEEDED reason so that it still
+// alerts.
+func isDeviceQuotaExceeded(err error) bool {
+	if !messaging.IsQuotaExceeded(err) {
+		return false
+	}
+	msg := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(err.Error())), ".")
+	return msg == "device quota exceeded"
 }
 
 func getErrorCode(err error) (string, bool) {

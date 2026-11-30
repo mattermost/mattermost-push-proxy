@@ -218,3 +218,41 @@ func TestSendNotificationWithRetryInternalIsRetried(t *testing.T) {
 	assert.True(t, messaging.IsInternal(err))
 	assert.EqualValues(t, MAX_RETRIES, calls.Load(), "internal errors keep being retried")
 }
+
+func TestAndroidFailureReason(t *testing.T) {
+	quotaBody := func(msg string) string {
+		return `{"error":{"code":429,"message":"` + msg + `","status":"RESOURCE_EXHAUSTED","details":[` +
+			`{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"QUOTA_EXCEEDED"}]}}`
+	}
+
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"device quota", http.StatusTooManyRequests, quotaBody("Device quota exceeded."), deviceQuotaExceeded},
+		{"device quota without period and different case", http.StatusTooManyRequests, quotaBody("device Quota exceeded"), deviceQuotaExceeded},
+		{"project message rate keeps quota reason", http.StatusTooManyRequests, quotaBody("Message rate exceeded."), quotaExceeded},
+		{"topic quota keeps quota reason", http.StatusTooManyRequests, quotaBody("Topic quota exceeded."), quotaExceeded},
+		{"reworded device message keeps quota reason", http.StatusTooManyRequests, quotaBody("Too many messages to this device."), quotaExceeded},
+		{
+			"device text without quota error code is not device quota", http.StatusInternalServerError,
+			`{"error":{"code":500,"message":"Device quota exceeded.","status":"INTERNAL","details":[` +
+				`{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"INTERNAL"}]}}`,
+			internalError,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			me := newTestFCMServer(t, tc.status, tc.body, &calls)
+			err := me.SendNotificationWithRetry(&messaging.Message{Token: "token"})
+			require.Error(t, err)
+			assert.Equal(t, tc.want, androidFailureReason(err))
+		})
+	}
+
+	assert.Equal(t, "unknown transport error", androidFailureReason(errors.New("boom")))
+}
