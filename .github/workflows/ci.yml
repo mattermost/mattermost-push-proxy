@@ -54,7 +54,7 @@ jobs:
 
   build-amd64:
     name: Build AMD64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [lint, test]
     if: github.actor != 'dependabot[bot]'
     timeout-minutes: 30
@@ -68,7 +68,7 @@ jobs:
 
   build-arm64:
     name: Build ARM64
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     needs: [lint, test]
     if: github.actor != 'dependabot[bot]'
     timeout-minutes: 30
@@ -82,7 +82,7 @@ jobs:
 
   fips-build-amd64:
     name: FIPS Build AMD64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [lint, test]
     if: github.actor != 'dependabot[bot]'
     timeout-minutes: 30
@@ -105,7 +105,7 @@ jobs:
 
   fips-security-scan:
     name: FIPS Security Scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [lint, test]
     if: github.actor != 'dependabot[bot]'
     permissions:
@@ -134,7 +134,7 @@ jobs:
 
   security-scan:
     name: Security Scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [lint, test]
     if: github.actor != 'dependabot[bot]'
     steps:
@@ -155,7 +155,7 @@ jobs:
 
   pr-deploy-amd64:
     name: PR Deploy AMD64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [security-scan, build-amd64]
     if: github.event_name == 'pull_request' && github.repository_owner == 'mattermost' && github.actor != 'dependabot[bot]'
     permissions:
@@ -188,7 +188,7 @@ jobs:
 
   pr-deploy-arm64:
     name: PR Deploy ARM64
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     needs: [security-scan, build-arm64]
     if: github.event_name == 'pull_request' && github.repository_owner == 'mattermost' && github.actor != 'dependabot[bot]'
     permissions:
@@ -221,7 +221,7 @@ jobs:
 
   pr-deploy-manifest:
     name: PR Deploy Manifest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [pr-deploy-amd64, pr-deploy-arm64]
     if: github.event_name == 'pull_request' && github.repository_owner == 'mattermost' && github.actor != 'dependabot[bot]'
     permissions:
@@ -235,23 +235,18 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Create and push multi-arch manifest
+        env:
+          IMAGE: mattermost/mattermost-push-proxy:dev-${{ github.sha }}
         run: |
-          # Create multi-platform manifest for PR testing
-          docker manifest create mattermost/mattermost-push-proxy:dev-${{ github.sha }} \
-            --amend mattermost/mattermost-push-proxy:dev-${{ github.sha }}-amd64 \
-            --amend mattermost/mattermost-push-proxy:dev-${{ github.sha }}-arm64
-          docker manifest push mattermost/mattermost-push-proxy:dev-${{ github.sha }}
-
-          # Clean up intermediate architecture-specific tags (like production)
-          echo "Cleaning up intermediate architecture-specific tags..."
-          docker rmi mattermost/mattermost-push-proxy:dev-${{ github.sha }}-amd64 2>/dev/null || true
-          docker rmi mattermost/mattermost-push-proxy:dev-${{ github.sha }}-arm64 2>/dev/null || true
-          echo "✅ Multi-arch PR image available (arch-specific tags removed):"
-          echo "  docker pull mattermost/mattermost-push-proxy:dev-${{ github.sha }}"
+          # Sources may be single manifests or indexes with attestations, depending on the runner's image store
+          docker buildx imagetools create -t "${IMAGE}" "${IMAGE}-amd64" "${IMAGE}-arm64"
+          docker buildx imagetools inspect "${IMAGE}"
+          echo "✅ Multi-arch PR image available:"
+          echo "  docker pull ${IMAGE}"
 
   pr-deploy-fips-amd64:
     name: PR Deploy FIPS AMD64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [fips-security-scan, fips-build-amd64]
     if: github.event_name == 'pull_request' && github.repository_owner == 'mattermost' && github.actor != 'dependabot[bot]'
     permissions:
@@ -289,7 +284,7 @@ jobs:
 
   pr-deploy-fips-manifest:
     name: PR Deploy FIPS Manifest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [pr-deploy-fips-amd64]
     if: github.event_name == 'pull_request' && github.repository_owner == 'mattermost' && github.actor != 'dependabot[bot]'
     permissions:
@@ -311,7 +306,7 @@ jobs:
 
   deploy-amd64:
     name: Deploy AMD64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [security-scan, build-amd64]
     if: github.repository_owner == 'mattermost' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.actor != 'dependabot[bot]'
     permissions:
@@ -341,7 +336,7 @@ jobs:
 
   deploy-arm64:
     name: Deploy ARM64
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     needs: [security-scan, build-arm64]
     if: github.repository_owner == 'mattermost' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.actor != 'dependabot[bot]'
     permissions:
@@ -371,7 +366,7 @@ jobs:
 
   deploy:
     name: Deploy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [deploy-amd64, deploy-arm64]
     if: github.repository_owner == 'mattermost' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.actor != 'dependabot[bot]'
     permissions:
@@ -391,12 +386,12 @@ jobs:
 
       - name: Create and push multi-arch manifest
         run: |
-          # Create multi-platform manifest using commit SHA
+          # Sources may be single manifests or indexes with attestations, depending on the runner's image store
           SHORT_SHA=${GITHUB_SHA:0:7}
-          docker manifest create mattermost/mattermost-push-proxy:${SHORT_SHA} \
-            --amend mattermost/mattermost-push-proxy:temp-${GITHUB_SHA}-amd64 \
-            --amend mattermost/mattermost-push-proxy:temp-${GITHUB_SHA}-arm64
-          docker manifest push mattermost/mattermost-push-proxy:${SHORT_SHA}
+          docker buildx imagetools create -t "mattermost/mattermost-push-proxy:${SHORT_SHA}" \
+            "mattermost/mattermost-push-proxy:temp-${GITHUB_SHA}-amd64" \
+            "mattermost/mattermost-push-proxy:temp-${GITHUB_SHA}-arm64"
+          docker buildx imagetools inspect "mattermost/mattermost-push-proxy:${SHORT_SHA}"
 
           echo "✅ Clean unified multi-arch tag: mattermost/mattermost-push-proxy:${SHORT_SHA}"
 
@@ -435,7 +430,7 @@ jobs:
 
   fips-deploy-amd64:
     name: FIPS Deploy AMD64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [fips-security-scan, fips-build-amd64]
     if: github.repository_owner == 'mattermost' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.actor != 'dependabot[bot]'
     permissions:
@@ -470,7 +465,7 @@ jobs:
 
   fips-deploy:
     name: FIPS Deploy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [fips-deploy-amd64]
     if: github.repository_owner == 'mattermost' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.actor != 'dependabot[bot]'
     permissions:
