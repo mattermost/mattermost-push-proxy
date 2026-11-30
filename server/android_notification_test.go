@@ -8,12 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	firebase "firebase.google.com/go/v4"
+	"firebase.google.com/go/v4/messaging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/option"
 
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 )
@@ -156,4 +161,60 @@ func TestGetErrorCode(t *testing.T) {
 	extractedCode, found = getErrorCode(errors.New("non firebase error"))
 	require.Equal(t, "", extractedCode)
 	require.False(t, found)
+}
+
+// newTestFCMServer returns an AndroidNotificationServer whose FCM client talks
+// to an httptest server that answers every send with the given status and
+// body. calls is incremented once per HTTP request reaching the server.
+func newTestFCMServer(t *testing.T, status int, body string, calls *atomic.Int32) *AndroidNotificationServer {
+	t.Helper()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(ts.Close)
+
+	app, err := firebase.NewApp(context.Background(), &firebase.Config{ProjectID: "test"},
+		option.WithEndpoint(ts.URL), option.WithoutAuthentication())
+	require.NoError(t, err)
+	client, err := app.Messaging(context.Background())
+	require.NoError(t, err)
+
+	logger, err := mlog.NewLogger()
+	require.NoError(t, err)
+
+	me := NewAndroidNotificationServer(AndroidPushSettings{Type: "android_rn"}, logger, nil, nil, 30, 10)
+	me.client = client
+	return me
+}
+
+func TestSendNotificationWithRetryQuotaExceeded(t *testing.T) {
+	var calls atomic.Int32
+	me := newTestFCMServer(t, http.StatusTooManyRequests,
+		`{"error":{"code":429,"message":"Device quota exceeded.","status":"RESOURCE_EXHAUSTED","details":[`+
+			`{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"QUOTA_EXCEEDED"}]}}`, &calls)
+
+	start := time.Now()
+	err := me.SendNotificationWithRetry(&messaging.Message{Token: "token"})
+
+	require.Error(t, err)
+	assert.True(t, messaging.IsQuotaExceeded(err))
+	assert.EqualValues(t, 1, calls.Load(), "quota exceeded must not be retried")
+	assert.Less(t, time.Since(start), 900*time.Millisecond, "must not wait for backoff")
+}
+
+func TestSendNotificationWithRetryInternalIsRetried(t *testing.T) {
+	var calls atomic.Int32
+	me := newTestFCMServer(t, http.StatusInternalServerError,
+		`{"error":{"code":500,"message":"Internal error encountered.","status":"INTERNAL","details":[`+
+			`{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"INTERNAL"}]}}`, &calls)
+
+	err := me.SendNotificationWithRetry(&messaging.Message{Token: "token"})
+
+	require.Error(t, err)
+	assert.True(t, messaging.IsInternal(err))
+	assert.EqualValues(t, MAX_RETRIES, calls.Load(), "internal errors keep being retried")
 }

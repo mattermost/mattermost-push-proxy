@@ -353,8 +353,13 @@ func isRetryable(err error) bool {
 	}
 
 	// We retry the errors based on https://firebase.google.com/docs/cloud-messaging/http-server-ref
-	return messaging.IsInternal(err) ||
-		messaging.IsQuotaExceeded(err)
+	//
+	// messaging.IsQuotaExceeded is deliberately not retried. FCM returns it
+	// (RESOURCE_EXHAUSTED) when a per-device or per-topic send limit is hit,
+	// which does not clear within our 1s/2s backoff, so retrying only sends
+	// MAX_RETRIES calls to FCM for every notification to an already throttled
+	// target and holds the request open for the backoff duration.
+	return messaging.IsInternal(err)
 
 	// messaging.IsUnavailable is retried by the default retry config in
 	// firebase.google.com/go/v4@v4.14.0/internal/http_client.go
